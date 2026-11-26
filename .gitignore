@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Environment & secrets
+.env
+*.local
+
+# Build outputs
+frontend/dist/
+backend/.pytest_cache/
+
+# Runtime storage
+storage/
+playwright-projects/
+backend/tests/.tmp_artifacts/
+
+# IDE
+.vscode/
+.idea/

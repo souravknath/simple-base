@@ -1,0 +1,77 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-browserstack}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-browserstack_dev_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-browserstack}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-browserstack} -d ${POSTGRES_DB:-browserstack}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - app_net
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - app_net
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://browserstack:browserstack_dev_pass@postgres:5432/browserstack}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-secret-key-change-in-production-32bytes}
+      DOCKER_BROWSER_NETWORK: browserstack_browser_net
+      SESSION_MAX_DURATION_SECONDS: ${SESSION_MAX_DURATION_SECONDS:-1800}
+      SESSION_IDLE_TIMEOUT_SECONDS: ${SESSION_IDLE_TIMEOUT_SECONDS:-180}
+      DEFAULT_MAX_CONCURRENT_SESSIONS: ${DEFAULT_MAX_CONCURRENT_SESSIONS:-3}
+      ARTIFACT_STORAGE_DIR: /app/storage/artifacts
+      PLAYWRIGHT_PROJECTS_DIR: /app/playwright-projects
+      HOST_PROJECTS_ROOT: c:\Project\browserstack\playwright-projects
+    ports:
+      - "8000:8000"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./storage:/app/storage
+      - ./playwright-projects:/app/playwright-projects
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - app_net
+      - browser_net
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+    networks:
+      - app_net
+
+volumes:
+  pg_data:
+
+networks:
+  app_net:
+    driver: bridge
+  browser_net:
+    name: browserstack_browser_net
+    driver: bridge
