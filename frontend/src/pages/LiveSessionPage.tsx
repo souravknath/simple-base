@@ -28,6 +28,7 @@ import {
   EdgeCaseSuggestion,
   LiveReplayStatus,
   LowCodeStep,
+  LowCodeTest,
 } from "../api/client";
 import { BrowserCanvas } from "../components/BrowserCanvas";
 
@@ -61,6 +62,9 @@ export function LiveSessionPage({ session, selectedProjectId, onExit }: LiveSess
   const [stepRecorderOpen, setStepRecorderOpen] = useState(false);
   const [recordingSteps, setRecordingSteps] = useState(false);
   const [recordedSteps, setRecordedSteps] = useState<LowCodeStep[]>([]);
+  const [manualAsserts, setManualAsserts] = useState<LowCodeStep[]>([]);
+  const [existingTests, setExistingTests] = useState<LowCodeTest[]>([]);
+  const [targetTestId, setTargetTestId] = useState<string>(session.lowcode_test_id || "");
   const [recorderView, setRecorderView] = useState<"steps" | "code" | "edges">("steps");
   const [edgeSuggestions, setEdgeSuggestions] = useState<EdgeCaseSuggestion[]>([]);
   const [savedEdgeIds, setSavedEdgeIds] = useState<Record<string, boolean>>({});
@@ -118,6 +122,22 @@ export function LiveSessionPage({ session, selectedProjectId, onExit }: LiveSess
     };
   }, [isLiveReplay, session.id]);
 
+  // Load existing Low-Code tests so the user can choose to append to any existing recording
+  useEffect(() => {
+    if (!stepRecorderOpen) return;
+    api
+      .listLowCodeTests()
+      .then((list) => {
+        setExistingTests(list);
+        if (!targetTestId && currentSession.lowcode_test_id) {
+          setTargetTestId(currentSession.lowcode_test_id);
+        }
+      })
+      .catch(() => {});
+  }, [stepRecorderOpen, currentSession.lowcode_test_id, targetTestId]);
+
+  const allCapturedSteps = [...recordedSteps, ...manualAsserts];
+
   // Poll recorded low-code steps while step recorder is active
   useEffect(() => {
     if (!recordingSteps) return;
@@ -126,13 +146,13 @@ export function LiveSessionPage({ session, selectedProjectId, onExit }: LiveSess
         .syncRecordedSteps(session.id)
         .then(setRecordedSteps)
         .catch(() => {});
-    }, 2500);
+    }, 2000);
     return () => clearInterval(id);
   }, [recordingSteps, session.id]);
 
   // Auto-generate live Edge-Case test suggestions whenever recorded steps grow
   useEffect(() => {
-    if (recordedSteps.length === 0) {
+    if (allCapturedSteps.length === 0) {
       setEdgeSuggestions([]);
       return;
     }
@@ -140,11 +160,11 @@ export function LiveSessionPage({ session, selectedProjectId, onExit }: LiveSess
       .suggestEdgeCases({
         test_name: lowcodeTestName.trim() || currentSession.test_name || "Recorded Test",
         start_url: currentSession.start_url,
-        steps: recordedSteps,
+        steps: allCapturedSteps,
       })
       .then(setEdgeSuggestions)
       .catch(() => {});
-  }, [recordedSteps.length, lowcodeTestName, currentSession.start_url, currentSession.test_name]);
+  }, [allCapturedSteps.length, lowcodeTestName, currentSession.start_url, currentSession.test_name]);
 
   const handleSaveEdgeCase = async (edge: EdgeCaseSuggestion) => {
     setBusy(true);
@@ -174,11 +194,14 @@ export function LiveSessionPage({ session, selectedProjectId, onExit }: LiveSess
       setBusy(true);
       try {
         await api.startStepRecorder(session.id);
+        setRecordedSteps([]);
+        setManualAsserts([]);
         setRecordingSteps(true);
         setStepRecorderOpen(true);
+        setLiveReplayOpen(false);
         setDrawerOpen(false);
         setA11yOpen(false);
-        showToast("Low-Code Step Recorder attached! Click & type in the browser.");
+        showToast("Step Recorder started! Click & type in the browser to capture new steps.");
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Failed to start step recorder");
       } finally {
@@ -189,12 +212,51 @@ export function LiveSessionPage({ session, selectedProjectId, onExit }: LiveSess
     }
   };
 
-  const handleSaveLowCodeTest = async () => {
-    const name = lowcodeTestName.trim() || `Recorded Test (${new Date().toLocaleTimeString()})`;
+  const handleSaveLowCodeTest = async (saveAsNew = false) => {
     setBusy(true);
     try {
       const latest = await api.syncRecordedSteps(session.id, true).catch(() => recordedSteps);
-      const stepsToSave = latest.length > 0 ? latest : recordedSteps;
+      const browserSteps = latest.length > 0 ? latest : recordedSteps;
+      const stepsToSave = [...browserSteps, ...manualAsserts];
+
+      if (stepsToSave.length === 0) {
+        showToast("No new steps recorded yet — interact with the browser first.");
+        return;
+      }
+
+      const appendId = !saveAsNew ? (targetTestId || currentSession.lowcode_test_id || "") : "";
+      if (appendId) {
+        const updated = await api.appendStepsToLowCodeTest(appendId, stepsToSave, {
+          source_session_id: currentSession.id,
+          project_id: selectedProjectId || undefined,
+        });
+        setCurrentSession((prev) => ({ ...prev, lowcode_test_id: updated.id }));
+        setTargetTestId(updated.id);
+        setLiveReplay((prev) =>
+          prev
+            ? {
+                ...prev,
+                steps: updated.steps,
+                total_steps: updated.steps.length,
+              }
+            : prev
+        );
+        setRecordingSteps(false);
+        setStepRecorderOpen(false);
+        if (isLiveReplay) setLiveReplayOpen(true);
+        setRecordedSteps([]);
+        setManualAsserts([]);
+        const filesMsg =
+          updated.generated_files && updated.generated_files.length > 0
+            ? ` • Updated ${updated.generated_files[0]}`
+            : "";
+        showToast(
+          `Appended +${stepsToSave.length} steps to "${updated.name}" (${updated.steps.length} total)${filesMsg}`
+        );
+        return;
+      }
+
+      const name = lowcodeTestName.trim() || `Recorded Test (${new Date().toLocaleTimeString()})`;
       const saved = await api.createLowCodeTest({
         name,
         start_url: currentSession.start_url,
@@ -202,9 +264,12 @@ export function LiveSessionPage({ session, selectedProjectId, onExit }: LiveSess
         source_session_id: currentSession.id,
         project_id: selectedProjectId || undefined,
       });
+      setCurrentSession((prev) => ({ ...prev, lowcode_test_id: saved.id }));
+      setTargetTestId(saved.id);
       setRecordingSteps(false);
       setStepRecorderOpen(false);
       setRecordedSteps([]);
+      setManualAsserts([]);
       setLowcodeTestName("");
       const filesMsg =
         saved.generated_files && saved.generated_files.length > 0
@@ -485,7 +550,7 @@ export function LiveSessionPage({ session, selectedProjectId, onExit }: LiveSess
             title="Record clicks & typing as a reusable Low-Code Test"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            {recordingSteps ? `Steps (${recordedSteps.length})` : "Steps"}
+            {recordingSteps ? `Steps (${allCapturedSteps.length})` : "Steps"}
           </button>
 
           {/* Clipboard Sync */}
@@ -775,7 +840,7 @@ export function LiveSessionPage({ session, selectedProjectId, onExit }: LiveSess
                       : "text-slate-400 hover:text-white"
                   }`}
                 >
-                  Steps ({recordedSteps.length})
+                  Steps ({allCapturedSteps.length})
                 </button>
                 <button
                   type="button"
@@ -800,13 +865,28 @@ export function LiveSessionPage({ session, selectedProjectId, onExit }: LiveSess
                   Playwright
                 </button>
               </div>
-              <input
-                type="text"
-                value={lowcodeTestName}
-                onChange={(e) => setLowcodeTestName(e.target.value)}
-                placeholder="Test name (e.g., Login & Search Flow)"
+              <select
+                value={targetTestId}
+                onChange={(e) => setTargetTestId(e.target.value)}
                 className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
-              />
+                title="Choose whether to append to an existing recorded test or create a new one"
+              >
+                <option value="">+ Create New Recorded Test</option>
+                {existingTests.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    Append to: {t.name} ({t.steps.length} steps)
+                  </option>
+                ))}
+              </select>
+              {!targetTestId && (
+                <input
+                  type="text"
+                  value={lowcodeTestName}
+                  onChange={(e) => setLowcodeTestName(e.target.value)}
+                  placeholder="New test name (e.g., Login & Search Flow)"
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
+                />
+              )}
               <div className="flex gap-1.5">
                 <input
                   type="text"
@@ -819,14 +899,14 @@ export function LiveSessionPage({ session, selectedProjectId, onExit }: LiveSess
                   type="button"
                   onClick={() => {
                     if (!assertTextInput.trim()) return;
-                    setRecordedSteps((prev) => [
+                    setManualAsserts((prev) => [
                       ...prev,
                       {
                         action: "assert_text",
                         description: `Verify "${assertTextInput.trim()}" is visible`,
                         selectors: [],
                         value: assertTextInput.trim(),
-                        timeout_ms: 8000,
+                        timeout_ms: 15000,
                       },
                     ]);
                     setAssertTextInput("");
@@ -887,12 +967,16 @@ export function LiveSessionPage({ session, selectedProjectId, onExit }: LiveSess
 
 test(${JSON.stringify(lowcodeTestName.trim() || "Recorded Test")}, async ({ page }) => {
   await page.goto(${JSON.stringify(currentSession.start_url)});
-${recordedSteps
+${allCapturedSteps
   .map((s) => {
     const sel = s.selectors?.[0] || "body";
     if (s.action === "click") return `  await page.locator(${JSON.stringify(sel)}).first().click();`;
     if (s.action === "fill")
       return `  await page.locator(${JSON.stringify(sel)}).first().fill(${JSON.stringify(s.value || "")});`;
+    if (s.action === "select")
+      return `  await page.locator(${JSON.stringify(sel)}).first().selectOption(${JSON.stringify(s.value || "")});`;
+    if (s.action === "check")
+      return `  await page.locator(${JSON.stringify(sel)}).first().${s.value === "false" ? "uncheck" : "check"}();`;
     if (s.action === "press")
       return `  await page.locator(${JSON.stringify(sel)}).first().press(${JSON.stringify(s.value || "Enter")});`;
     if (s.action === "assert_text")
@@ -902,13 +986,13 @@ ${recordedSteps
   .join("\n")}
 });`}
                 </pre>
-              ) : recordedSteps.length === 0 ? (
+              ) : allCapturedSteps.length === 0 ? (
                 <p className="text-xs text-slate-500 text-center py-8">
                   Click and type inside the remote browser — steps, locators, and Playwright code
                   appear here automatically every 2 seconds.
                 </p>
               ) : (
-                recordedSteps.map((s, idx) => (
+                allCapturedSteps.map((s, idx) => (
                   <div
                     key={idx}
                     className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-xs space-y-1"
@@ -931,14 +1015,26 @@ ${recordedSteps
                 ))
               )}
             </div>
-            <div className="p-3 border-t border-slate-800">
+            <div className="p-3 border-t border-slate-800 space-y-2">
               <button
-                onClick={handleSaveLowCodeTest}
-                disabled={busy}
+                onClick={() => handleSaveLowCodeTest(false)}
+                disabled={busy || allCapturedSteps.length === 0}
                 className="w-full py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold"
               >
-                Save Reusable Low-Code Test ({recordedSteps.length} steps)
+                {targetTestId || currentSession.lowcode_test_id
+                  ? `Append (+${allCapturedSteps.length} steps) to Existing Test`
+                  : `Save Reusable Low-Code Test (${allCapturedSteps.length} steps)`}
               </button>
+              {(targetTestId || currentSession.lowcode_test_id) && (
+                <button
+                  type="button"
+                  onClick={() => handleSaveLowCodeTest(true)}
+                  disabled={busy || allCapturedSteps.length === 0}
+                  className="w-full py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-300 text-[11px] font-medium"
+                >
+                  Save as Separate New Test Instead
+                </button>
+              )}
             </div>
           </aside>
         )}

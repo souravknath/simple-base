@@ -34,7 +34,12 @@ export function LowCodePanel({ onTestFinished, onOpenSession }: LowCodePanelProp
     test: LowCodeTest;
     runs: RunLowCodeResult[];
   } | null>(null);
-  const [exportedCode, setExportedCode] = useState<{ name: string; code: string } | null>(null);
+  const [exportedCode, setExportedCode] = useState<{
+    name: string;
+    playwright: string;
+    vitest: string;
+    tab: "playwright" | "vitest";
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Quick manual builder state
@@ -146,13 +151,13 @@ export function LowCodePanel({ onTestFinished, onOpenSession }: LowCodePanelProp
     }
   };
 
-  const handleDownloadSpec = (name: string, code: string) => {
+  const handleDownloadSpec = (name: string, code: string, ext: ".spec.ts" | ".test.ts") => {
     const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "test";
     const blob = new Blob([code], { type: "text/typescript" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${slug}.spec.ts`;
+    a.download = `${slug}${ext}`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -538,12 +543,19 @@ export function LowCodePanel({ onTestFinished, onOpenSession }: LowCodePanelProp
                   Reports
                 </button>
                 <button
-                  onClick={() => setExportedCode({ name: t.name, code: t.playwright_code })}
+                  onClick={() =>
+                    setExportedCode({
+                      name: t.name,
+                      playwright: t.playwright_code,
+                      vitest: t.vitest_code || t.playwright_code,
+                      tab: "playwright",
+                    })
+                  }
                   className="flex items-center gap-1 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium"
-                  title="View / Download Playwright .spec.ts"
+                  title="View / Download Playwright (.spec.ts) or Vitest (.test.ts)"
                 >
                   <Code2 className="w-3.5 h-3.5" />
-                  Playwright
+                  Code
                 </button>
                 <button
                   onClick={() => handleDelete(t.id)}
@@ -558,14 +570,40 @@ export function LowCodePanel({ onTestFinished, onOpenSession }: LowCodePanelProp
         </div>
       )}
 
-      {/* Playwright .spec.ts Modal */}
+      {/* Playwright / Vitest Code Modal */}
       {exportedCode && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-2xl p-5 space-y-3 shadow-2xl">
             <div className="flex items-center justify-between">
-              <span className="text-sm font-semibold text-white">
-                Auto-Generated Playwright Test: {exportedCode.name}
-              </span>
+              <div className="flex items-center gap-3">
+                <span className="text-sm font-semibold text-white">
+                  Auto-Generated Test: {exportedCode.name}
+                </span>
+                <div className="flex bg-slate-950 rounded-lg p-0.5 border border-slate-800 text-[11px] font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setExportedCode({ ...exportedCode, tab: "playwright" })}
+                    className={`px-2.5 py-1 rounded-md transition ${
+                      exportedCode.tab === "playwright"
+                        ? "bg-indigo-600 text-white"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    Playwright (.spec.ts)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExportedCode({ ...exportedCode, tab: "vitest" })}
+                    className={`px-2.5 py-1 rounded-md transition ${
+                      exportedCode.tab === "vitest"
+                        ? "bg-emerald-600 text-white"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    Vitest (.test.ts)
+                  </button>
+                </div>
+              </div>
               <button
                 onClick={() => setExportedCode(null)}
                 className="text-slate-400 hover:text-white"
@@ -574,18 +612,30 @@ export function LowCodePanel({ onTestFinished, onOpenSession }: LowCodePanelProp
               </button>
             </div>
             <pre className="bg-slate-950 border border-slate-800 rounded-xl p-4 text-xs text-indigo-300 overflow-x-auto max-h-96">
-              {exportedCode.code}
+              {exportedCode.tab === "vitest" ? exportedCode.vitest : exportedCode.playwright}
             </pre>
             <div className="flex items-center gap-2">
               <button
-                onClick={() => handleDownloadSpec(exportedCode.name, exportedCode.code)}
+                onClick={() =>
+                  handleDownloadSpec(
+                    exportedCode.name,
+                    exportedCode.tab === "vitest" ? exportedCode.vitest : exportedCode.playwright,
+                    exportedCode.tab === "vitest" ? ".test.ts" : ".spec.ts"
+                  )
+                }
                 className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
               >
                 <Download className="w-3.5 h-3.5" />
-                Download .spec.ts
+                Download {exportedCode.tab === "vitest" ? ".test.ts" : ".spec.ts"}
               </button>
               <button
-                onClick={() => navigator.clipboard.writeText(exportedCode.code).catch(() => {})}
+                onClick={() =>
+                  navigator.clipboard
+                    .writeText(
+                      exportedCode.tab === "vitest" ? exportedCode.vitest : exportedCode.playwright
+                    )
+                    .catch(() => {})
+                }
                 className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold"
               >
                 <Copy className="w-3.5 h-3.5" />

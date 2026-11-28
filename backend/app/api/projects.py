@@ -3,6 +3,7 @@ import re
 import shutil
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -14,7 +15,7 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import get_current_user
 from app.models.models import PlaywrightProject, User
-from app.services.lowcode_engine import export_to_playwright_ts
+from app.services.lowcode_engine import export_to_playwright_ts, export_to_vitest_ts
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 settings = get_settings()
@@ -24,6 +25,7 @@ class CreateProjectRequest(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     folder_name: str | None = Field(default=None, max_length=128)
     base_url: str = Field(default="https://example.com", max_length=2048)
+    framework: Literal["playwright", "vitest"] = "playwright"
 
 
 class ProjectResponse(BaseModel):
@@ -33,6 +35,7 @@ class ProjectResponse(BaseModel):
     folder_path: str
     host_path: str
     base_url: str
+    framework: str = "playwright"
     files: list[str]
     created_at: datetime
 
@@ -52,33 +55,71 @@ def _list_project_files(folder: Path) -> list[str]:
     return files
 
 
-def scaffold_playwright_project(folder: Path, project_name: str, base_url: str) -> None:
+def scaffold_playwright_project(
+    folder: Path, project_name: str, base_url: str, framework: str = "playwright"
+) -> None:
     (folder / "tests").mkdir(parents=True, exist_ok=True)
     (folder / "pages").mkdir(parents=True, exist_ok=True)
     (folder / "test-data").mkdir(parents=True, exist_ok=True)
 
-    pkg = {
-        "name": _slugify(project_name),
-        "version": "1.0.0",
-        "private": True,
-        "scripts": {
-            "test": "playwright test",
-            "test:headed": "playwright test --headed",
-            "report": "playwright show-report",
-        },
-        "devDependencies": {
-            "@playwright/test": "^1.49.0",
-            "typescript": "^5.6.3",
-        },
-    }
     pkg_path = folder / "package.json"
     if not pkg_path.exists():
+        if framework == "vitest":
+            pkg = {
+                "name": _slugify(project_name),
+                "version": "1.0.0",
+                "private": True,
+                "type": "module",
+                "scripts": {
+                    "test": "vitest run",
+                    "test:watch": "vitest",
+                    "test:ui": "vitest --ui",
+                },
+                "devDependencies": {
+                    "vitest": "^2.1.8",
+                    "playwright": "^1.49.0",
+                    "typescript": "^5.6.3",
+                },
+            }
+        else:
+            pkg = {
+                "name": _slugify(project_name),
+                "version": "1.0.0",
+                "private": True,
+                "scripts": {
+                    "test": "playwright test",
+                    "test:headed": "playwright test --headed",
+                    "report": "playwright show-report",
+                },
+                "devDependencies": {
+                    "@playwright/test": "^1.49.0",
+                    "typescript": "^5.6.3",
+                },
+            }
         pkg_path.write_text(json.dumps(pkg, indent=2) + "\n", encoding="utf-8")
 
-    cfg_path = folder / "playwright.config.ts"
-    if not cfg_path.exists():
-        cfg_path.write_text(
-            f'''import {{ defineConfig }} from "@playwright/test";
+    if framework == "vitest":
+        cfg_path = folder / "vitest.config.ts"
+        if not cfg_path.exists():
+            cfg_path.write_text(
+                '''import { defineConfig } from "vitest/config";
+
+export default defineConfig({
+  test: {
+    include: ["tests/**/*.test.ts"],
+    testTimeout: 60_000,
+    hookTimeout: 30_000,
+    reporters: ["verbose"],
+  },
+});
+''',
+                encoding="utf-8",
+            )
+    else:
+        cfg_path = folder / "playwright.config.ts"
+        if not cfg_path.exists():
+            cfg_path.write_text(
+                f'''import {{ defineConfig }} from "@playwright/test";
 
 export default defineConfig({{
   testDir: "./tests",
@@ -94,8 +135,8 @@ export default defineConfig({{
   }},
 }});
 ''',
-            encoding="utf-8",
-        )
+                encoding="utf-8",
+            )
 
 
 def write_recorded_test_files(
@@ -105,14 +146,19 @@ def write_recorded_test_files(
     steps: list[dict],
     variables: dict[str, str],
 ) -> list[str]:
-    """Automatically writes .spec.ts, .locators.ts, and .data.json into the Playwright project."""
+    """Automatically writes Playwright (.spec.ts) or Vitest (.test.ts), locators, and test-data."""
     folder = Path(project.folder_path)
-    scaffold_playwright_project(folder, project.name, project.base_url)
+    fw = getattr(project, "framework", "playwright") or "playwright"
+    scaffold_playwright_project(folder, project.name, project.base_url, framework=fw)
 
     slug = _slugify(test_name)
-    spec_code = export_to_playwright_ts(test_name, start_url, steps, variables)
-    spec_path = folder / "tests" / f"{slug}.spec.ts"
-    spec_path.write_text(spec_code + "\n", encoding="utf-8")
+    if fw == "vitest":
+        test_code = export_to_vitest_ts(test_name, start_url, steps, variables)
+        test_rel = f"tests/{slug}.test.ts"
+    else:
+        test_code = export_to_playwright_ts(test_name, start_url, steps, variables)
+        test_rel = f"tests/{slug}.spec.ts"
+    (folder / test_rel).write_text(test_code + "\n", encoding="utf-8")
 
     locators_map = {
         f"step_{idx + 1}_{step.get('action', 'action')}": {
@@ -138,7 +184,7 @@ def write_recorded_test_files(
     )
 
     return [
-        f"tests/{slug}.spec.ts",
+        test_rel,
         f"pages/{slug}.locators.ts",
         f"test-data/{slug}.data.json",
     ]
@@ -154,6 +200,7 @@ def _serialize_project(p: PlaywrightProject) -> ProjectResponse:
         folder_path=p.folder_path,
         host_path=host_path,
         base_url=p.base_url,
+        framework=getattr(p, "framework", "playwright") or "playwright",
         files=_list_project_files(folder),
         created_at=p.created_at,
     )
@@ -186,7 +233,7 @@ async def create_project(
     if base_url and not base_url.startswith(("http://", "https://")):
         base_url = f"https://{base_url}"
 
-    scaffold_playwright_project(folder, payload.name.strip(), base_url)
+    scaffold_playwright_project(folder, payload.name.strip(), base_url, framework=payload.framework)
 
     proj = PlaywrightProject(
         user_id=current_user.id,
@@ -194,6 +241,7 @@ async def create_project(
         slug=slug,
         folder_path=str(folder),
         base_url=base_url,
+        framework=payload.framework,
     )
     db.add(proj)
     await db.commit()

@@ -6,12 +6,14 @@ import {
   Globe,
   LogOut,
   Monitor,
+  Moon,
   Play,
   RefreshCw,
   ShieldCheck,
   Smartphone,
   Sparkles,
   Square,
+  Sun,
   Tablet,
   Terminal,
   Trash2,
@@ -93,7 +95,7 @@ export function DashboardPage({
   const [projects, setProjects] = useState<PlaywrightProject[]>([]);
   const [tunnels, setTunnels] = useState<TunnelInfo[]>([]);
   const [selectedBrowserId, setSelectedBrowserId] = useState<string>("");
-  const [startUrl, setStartUrl] = useState("https://example.com");
+  const [startUrl, setStartUrl] = useState("");
   const [testName, setTestName] = useState("");
   const [autoRecord, setAutoRecord] = useState(true);
   const [presetIdx, setPresetIdx] = useState(2);
@@ -103,6 +105,21 @@ export function DashboardPage({
   const [showDevTools, setShowDevTools] = useState(false);
   const [showSecurity, setShowSecurity] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [darkMode, setDarkMode] = useState(() => {
+    const saved = localStorage.getItem("browsercloud_theme");
+    const isDark = saved === "dark";
+    document.documentElement.classList.toggle("dark", isDark);
+    return isDark;
+  });
+
+  const toggleTheme = () => {
+    setDarkMode((prev) => {
+      const next = !prev;
+      document.documentElement.classList.toggle("dark", next);
+      localStorage.setItem("browsercloud_theme", next ? "dark" : "light");
+      return next;
+    });
+  };
 
   const loadData = async () => {
     try {
@@ -121,7 +138,6 @@ export function DashboardPage({
       }
       if (projectList.length > 0 && !selectedProjectId) {
         onSelectProjectId(projectList[0].id);
-        setStartUrl(projectList[0].base_url);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load dashboard data");
@@ -275,6 +291,13 @@ export function DashboardPage({
 
           <div className="flex items-center gap-2.5">
             <button
+              onClick={toggleTheme}
+              className="p-2 rounded-lg bg-slate-900 border border-slate-800 text-slate-300 hover:border-slate-700 transition"
+              title={darkMode ? "Switch to Light Mode" : "Switch to Dark Mode"}
+            >
+              {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+            </button>
+            <button
               onClick={() => setShowDevTools((v) => !v)}
               className={`hidden md:flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border transition ${
                 showDevTools
@@ -399,7 +422,6 @@ const browser = await chromium.connectOverCDP(
               selectedProjectId={selectedProjectId}
               onSelectProject={(proj) => {
                 onSelectProjectId(proj?.id || "");
-                if (proj?.base_url) setStartUrl(proj.base_url);
               }}
               onProjectsChanged={loadData}
             />

@@ -32,9 +32,12 @@ from app.services.edge_case_engine import generate_edge_case_suggestions
 from app.services.lowcode_engine import (
     execute_steps_via_cdp,
     export_to_playwright_ts,
+    export_to_vitest_ts,
     fetch_recorded_steps_from_session,
     inject_recorder_into_session,
     render_html_report,
+    start_persistent_recorder,
+    stop_persistent_recorder,
 )
 from app.services.orchestrator import DockerOrchestrator, get_orchestrator
 
@@ -44,13 +47,14 @@ settings = get_settings()
 
 
 class LowCodeStep(BaseModel):
-    action: str = Field(default="click")  # goto | click | fill | press | assert_text | scroll | wait
+    action: str = Field(default="click")  # goto | click | fill | select | check | press | assert_text | scroll | wait
     description: str = ""
     selectors: list[str] = Field(default_factory=list)
+    pw_locator: str = ""
     text: str = ""
     value: str = ""
     fingerprint: dict[str, Any] = Field(default_factory=dict)
-    timeout_ms: int = 8000
+    timeout_ms: int = 15000
 
 
 class CreateLowCodeTestRequest(BaseModel):
@@ -80,6 +84,7 @@ class LowCodeTestResponse(BaseModel):
     steps: list[dict[str, Any]]
     variables: dict[str, str]
     playwright_code: str
+    vitest_code: str
     generated_files: list[str] = Field(default_factory=list)
     last_status: str
     last_session_id: UUID | None = None
@@ -121,6 +126,7 @@ def _serialize_test(t: LowCodeTest, generated_files: list[str] | None = None) ->
         steps=steps,
         variables=variables,
         playwright_code=export_to_playwright_ts(t.name, t.start_url, steps, variables),
+        vitest_code=export_to_vitest_ts(t.name, t.start_url, steps, variables),
         generated_files=generated_files or [],
         last_status=t.last_status,
         last_session_id=t.last_session_id,
@@ -164,14 +170,36 @@ async def start_step_recorder(
             status_code=status.HTTP_409_CONFLICT,
             detail="Session must be running (Chrome/Edge) to record steps",
         )
+    redis = get_redis()
+    await redis.setex(f"recorder:steps:{session_id}", 3600, "[]")
+    await redis.setex(f"recorder:active:{session_id}", 3600, "1")
     try:
         await inject_recorder_into_session(sess.container_ip, sess.cdp_port)
+        start_persistent_recorder(str(session_id), sess.container_ip, sess.cdp_port)
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to attach Low-Code recorder via CDP: {exc}",
         ) from exc
     return {"status": "recording_steps"}
+
+
+def _merge_recorded_steps(
+    existing: list[dict[str, Any]], incoming: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    merged = list(existing)
+    for step in incoming:
+        if (
+            merged
+            and step.get("action") == "fill"
+            and merged[-1].get("action") == "fill"
+            and (merged[-1].get("selectors") or [None])[0]
+            == (step.get("selectors") or [None])[0]
+        ):
+            merged[-1] = step
+        else:
+            merged.append(step)
+    return merged[-300:]
 
 
 @router.get("/sessions/{session_id}/recorder/steps")
@@ -189,13 +217,33 @@ async def sync_recorded_steps(
     sess = res.scalar_one_or_none()
     if sess is None or sess.status != "running" or not sess.container_ip:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Session not running")
+
+    redis = get_redis()
+    raw_stored = await redis.get(f"recorder:steps:{session_id}")
+    stored: list[dict[str, Any]] = json.loads(raw_stored) if raw_stored else []
+    is_active = (await redis.get(f"recorder:active:{session_id}")) == "1"
+
     try:
-        return await fetch_recorded_steps_from_session(sess.container_ip, sess.cdp_port, clear=clear)
+        drained = await fetch_recorded_steps_from_session(
+            sess.container_ip,
+            sess.cdp_port,
+            clear=clear,
+            auto_inject=is_active and not clear,
+        )
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Could not read recorded steps: {exc}",
         ) from exc
+
+    merged = _merge_recorded_steps(stored, drained)
+    if clear:
+        stop_persistent_recorder(str(session_id))
+        await redis.delete(f"recorder:steps:{session_id}")
+        await redis.setex(f"recorder:active:{session_id}", 3600, "0")
+    else:
+        await redis.setex(f"recorder:steps:{session_id}", 3600, json.dumps(merged))
+    return merged
 
 
 class SuggestEdgeCasesRequest(BaseModel):
@@ -271,6 +319,70 @@ async def create_lowcode_test(
             if not src.test_name:
                 src.test_name = test.name
             await db.commit()
+
+    return _serialize_test(test, generated_files=generated_files)
+
+
+class AppendStepsRequest(BaseModel):
+    steps: list[LowCodeStep] = Field(default_factory=list)
+    source_session_id: UUID | None = None
+    project_id: UUID | None = None
+
+
+@router.post("/tests/{test_id}/append-steps", response_model=LowCodeTestResponse)
+async def append_steps_to_test(
+    test_id: UUID,
+    payload: AppendStepsRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> LowCodeTestResponse:
+    """Appends newly recorded steps onto an existing Low-Code/Playwright test and updates disk files."""
+    test = await db.get(LowCodeTest, test_id)
+    if test is None or test.user_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Test not found")
+
+    existing_steps = json.loads(test.steps_json or "[]")
+    new_steps = [s.model_dump() for s in payload.steps]
+    combined = existing_steps + new_steps
+    test.steps_json = json.dumps(combined)
+    if not test.project_id and payload.project_id:
+        test.project_id = payload.project_id
+
+    if payload.source_session_id:
+        src = await db.get(BrowserSession, payload.source_session_id)
+        if src and src.user_id == current_user.id:
+            src.lowcode_test_id = test.id
+
+    await db.commit()
+    await db.refresh(test)
+
+    # Also update live replay cache in Redis if this session has an active replay drawer
+    if payload.source_session_id:
+        try:
+            redis = get_redis()
+            raw = await redis.get(f"live_run:{payload.source_session_id}")
+            if raw:
+                state = json.loads(raw)
+                state["steps"] = combined
+                state["total_steps"] = len(combined)
+                await redis.setex(f"live_run:{payload.source_session_id}", 3600, json.dumps(state))
+        except Exception:
+            pass
+
+    generated_files: list[str] = []
+    if test.project_id:
+        proj = await db.get(PlaywrightProject, test.project_id)
+        if proj and proj.user_id == current_user.id:
+            try:
+                generated_files = write_recorded_test_files(
+                    proj,
+                    test.name,
+                    test.start_url,
+                    combined,
+                    json.loads(test.variables_json or "{}"),
+                )
+            except Exception as exc:
+                logger.warning("Could not update Playwright files for %s: %s", test.name, exc)
 
     return _serialize_test(test, generated_files=generated_files)
 

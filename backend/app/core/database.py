@@ -51,6 +51,7 @@ async def init_db() -> None:
                 "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS notes TEXT",
                 "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS lowcode_test_id UUID",
                 "ALTER TABLE lowcode_tests ADD COLUMN IF NOT EXISTS project_id UUID",
+                "ALTER TABLE playwright_projects ADD COLUMN IF NOT EXISTS framework VARCHAR(32) NOT NULL DEFAULT 'playwright'",
             ]:
                 await conn.execute(text(stmt))
 

@@ -121,6 +121,7 @@ class PlaywrightProject(Base):
     slug: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
     folder_path: Mapped[str] = mapped_column(String(1024), nullable=False)
     base_url: Mapped[str] = mapped_column(String(2048), default="https://example.com", nullable=False)
+    framework: Mapped[str] = mapped_column(String(32), default="playwright", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

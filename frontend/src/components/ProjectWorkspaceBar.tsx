@@ -18,7 +18,8 @@ export function ProjectWorkspaceBar({
   const [creating, setCreating] = useState(projects.length === 0);
   const [name, setName] = useState("");
   const [folderName, setFolderName] = useState("");
-  const [baseUrl, setBaseUrl] = useState("https://localhost:4200/app2/Orgs/5463/providers");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [framework, setFramework] = useState<"playwright" | "vitest">("playwright");
   const [showFiles, setShowFiles] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -35,6 +36,7 @@ export function ProjectWorkspaceBar({
         name: name.trim(),
         folder_name: folderName.trim() || undefined,
         base_url: baseUrl.trim(),
+        framework,
       });
       setName("");
       setFolderName("");
@@ -176,7 +178,7 @@ export function ProjectWorkspaceBar({
               </button>
             )}
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
             <input
               type="text"
               required
@@ -197,9 +199,17 @@ export function ProjectWorkspaceBar({
               required
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
-              placeholder="Base App URL (https://localhost:4200/...)"
+              placeholder="Base App URL (e.g. https://your-app.com)"
               className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs text-white"
             />
+            <select
+              value={framework}
+              onChange={(e) => setFramework(e.target.value as "playwright" | "vitest")}
+              className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs text-white font-medium"
+            >
+              <option value="playwright">Framework: Playwright (.spec.ts)</option>
+              <option value="vitest">Framework: Vitest (.test.ts)</option>
+            </select>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] text-slate-500 font-mono">

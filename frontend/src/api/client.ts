@@ -126,6 +126,7 @@ export interface LowCodeTest {
   steps: LowCodeStep[];
   variables: Record<string, string>;
   playwright_code: string;
+  vitest_code?: string;
   generated_files?: string[];
   last_status: string;
   last_session_id?: string | null;
@@ -175,6 +176,7 @@ export interface PlaywrightProject {
   folder_path: string;
   host_path: string;
   base_url: string;
+  framework: "playwright" | "vitest" | string;
   files: string[];
   created_at: string;
 }
@@ -421,7 +423,12 @@ export const api = {
 
   listProjects: () => request<PlaywrightProject[]>("/api/projects"),
 
-  createProject: (payload: { name: string; folder_name?: string; base_url: string }) =>
+  createProject: (payload: {
+    name: string;
+    folder_name?: string;
+    base_url: string;
+    framework?: "playwright" | "vitest";
+  }) =>
     request<PlaywrightProject>("/api/projects", {
       method: "POST",
       body: JSON.stringify(payload),
@@ -432,6 +439,20 @@ export const api = {
 
   deleteLowCodeTest: (testId: string) =>
     request<void>(`/api/lowcode/tests/${testId}`, { method: "DELETE" }),
+
+  appendStepsToLowCodeTest: (
+    testId: string,
+    steps: LowCodeStep[],
+    options?: { source_session_id?: string; project_id?: string }
+  ) =>
+    request<LowCodeTest>(`/api/lowcode/tests/${testId}/append-steps`, {
+      method: "POST",
+      body: JSON.stringify({
+        steps,
+        source_session_id: options?.source_session_id,
+        project_id: options?.project_id,
+      }),
+    }),
 
   runLowCodeTest: (
     testId: string,
